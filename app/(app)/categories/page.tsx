@@ -1,21 +1,30 @@
 import type { Metadata } from "next";
-import { PendingRouteCard } from "@/components/layout/pending-route-card";
+import { Suspense } from "react";
+import { requireUser } from "@/lib/auth/dal";
+import { Skeleton } from "@/components/ui/skeleton";
+import { CategoriesView } from "@/features/categories/components/categories-view";
 
 export const metadata: Metadata = {
   title: "Categories",
 };
 
+async function CategoriesContent() {
+  await requireUser();
+  return <CategoriesView />;
+}
+
 export default function CategoriesPage() {
   return (
-    <PendingRouteCard
-      title="Transaction Categories"
-      description="Organize your income and expense categories with icons, colors, and volume summaries."
-      milestoneLabel="Pending: Milestone 4"
-      plannedHighlights={[
-        "Income and expense category groups",
-        "Transaction counts and total INR volume per category",
-        "Warm fintech color badges and Lucide icons",
-      ]}
-    />
+    <Suspense
+      fallback={
+        <div className="space-y-6">
+          <Skeleton className="h-12 w-64" />
+          <Skeleton className="h-56 rounded-xl" />
+          <Skeleton className="h-72 rounded-xl" />
+        </div>
+      }
+    >
+      <CategoriesContent />
+    </Suspense>
   );
 }

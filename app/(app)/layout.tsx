@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { requireUser } from "@/lib/auth/dal";
 import { AppShell } from "@/components/layout/app-shell";
 import { UserMenu } from "@/components/layout/user-menu";
+import { MockFinanceProvider } from "@/components/providers/mock-finance-provider";
 import { Skeleton } from "@/components/ui/skeleton";
 
 async function AuthenticatedUserSlot() {
@@ -15,14 +16,16 @@ export default function AppGroupLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <AppShell
-      userSlot={
-        <Suspense fallback={<Skeleton className="h-9 w-28 rounded-md" />}>
-          <AuthenticatedUserSlot />
-        </Suspense>
-      }
-    >
-      {children}
-    </AppShell>
+    <MockFinanceProvider>
+      <AppShell
+        userSlot={
+          <Suspense fallback={<Skeleton className="h-9 w-28 rounded-md" />}>
+            <AuthenticatedUserSlot />
+          </Suspense>
+        }
+      >
+        {children}
+      </AppShell>
+    </MockFinanceProvider>
   );
 }

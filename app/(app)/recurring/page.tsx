@@ -1,21 +1,34 @@
 import type { Metadata } from "next";
-import { PendingRouteCard } from "@/components/layout/pending-route-card";
+import { Suspense } from "react";
+import { requireUser } from "@/lib/auth/dal";
+import { Skeleton } from "@/components/ui/skeleton";
+import { RecurringView } from "@/features/recurring/components/recurring-view";
 
 export const metadata: Metadata = {
   title: "Recurring",
 };
 
+async function RecurringContent() {
+  await requireUser();
+  return <RecurringView />;
+}
+
 export default function RecurringPage() {
   return (
-    <PendingRouteCard
-      title="Recurring Transactions"
-      description="Review automated salary deposits, rent, SIPs, utilities, and subscriptions."
-      milestoneLabel="Pending: Milestone 4"
-      plannedHighlights={[
-        "Active and paused recurring income/expense rules",
-        "Frequency cadence and next scheduled run dates",
-        "Monthly recurring commitment overview",
-      ]}
-    />
+    <Suspense
+      fallback={
+        <div className="space-y-6">
+          <Skeleton className="h-12 w-64" />
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+          <Skeleton className="h-64 rounded-xl" />
+        </div>
+      }
+    >
+      <RecurringContent />
+    </Suspense>
   );
 }
