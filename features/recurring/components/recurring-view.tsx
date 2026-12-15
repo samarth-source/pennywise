@@ -12,6 +12,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   formatINR,
+  formatPaiseDecimal,
   parseRupeesToPaise,
   sumPaise,
 } from "@/lib/format/currency";
@@ -81,12 +82,6 @@ function formatCadence(
     yearly: "years",
   };
   return `Every ${intervalCount} ${unitMap[frequency]}`;
-}
-
-function formatPaiseInput(amountPaise: number): string {
-  const whole = Math.trunc(amountPaise / 100);
-  const frac = String(amountPaise % 100).padStart(2, "0");
-  return `${whole}.${frac}`;
 }
 
 export function RecurringView() {
@@ -169,7 +164,7 @@ export function RecurringView() {
       description: rule.description,
       type: rule.type,
       categoryId: rule.categoryId,
-      amountRupees: formatPaiseInput(rule.amountPaise),
+      amountRupees: formatPaiseDecimal(rule.amountPaise),
       frequency: rule.frequency,
       intervalCount: String(rule.intervalCount),
       startDate: rule.startDate,

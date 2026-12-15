@@ -145,6 +145,19 @@ export function formatCompactINR(amountPaise: number): string {
 }
 
 /**
+ * Formats integer paise into a plain decimal string (e.g. `14500000` -> `"145000.00"`)
+ * for CSV export and form inputs without floating-point arithmetic.
+ */
+export function formatPaiseDecimal(amountPaise: number): string {
+  assertSafePaise(amountPaise);
+  const sign = amountPaise < 0 ? "-" : "";
+  const abs = Math.abs(amountPaise);
+  const whole = Math.trunc(abs / 100);
+  const frac = String(abs % 100).padStart(2, "0");
+  return `${sign}${whole}.${frac}`;
+}
+
+/**
  * Deterministically parses an INR rupee string (e.g. `"₹1,25,000.50"`, `"4500"`,
  * `"-250.5"`) into integer paise without using floating-point multiplication.
  */

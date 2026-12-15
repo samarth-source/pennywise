@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import {
   calculatePercentageTenths,
   formatINR,
+  formatPaiseDecimal,
   parseRupeesToPaise,
   subtractPaise,
   sumPaise,
@@ -66,12 +67,6 @@ const STATUS_META: Record<
     barClass: "bg-red-600 dark:bg-red-500",
   },
 };
-
-function formatPaiseInput(amountPaise: number): string {
-  const whole = Math.trunc(amountPaise / 100);
-  const frac = String(amountPaise % 100).padStart(2, "0");
-  return `${whole}.${frac}`;
-}
 
 export function BudgetsView() {
   const { snapshot, getBudgetsForMonth, upsertBudget, deleteBudget } =
@@ -148,7 +143,7 @@ export function BudgetsView() {
   const openEditDialog = (budget: BudgetWithProgress) => {
     setEditingBudget(budget);
     setCategoryId(budget.category.id);
-    setLimitRupees(formatPaiseInput(budget.limitPaise));
+    setLimitRupees(formatPaiseDecimal(budget.limitPaise));
     setFormError(null);
     setFormOpen(true);
   };

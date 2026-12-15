@@ -419,6 +419,7 @@ export function CategoriesView() {
                       onClick={() => setColor(swatch.hex)}
                       title={swatch.label}
                       aria-label={`Select color ${swatch.label}`}
+                      aria-pressed={selected}
                       className={cn(
                         "h-7 w-7 rounded-full border-2 transition-transform",
                         selected

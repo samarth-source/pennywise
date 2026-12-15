@@ -1,4 +1,4 @@
-import { assertSafePaise, formatINR } from "@/lib/format/currency";
+import { formatINR, formatPaiseDecimal } from "@/lib/format/currency";
 import { formatDisplayDate } from "@/lib/format/dates";
 import type { TransactionWithCategory } from "@/lib/types/finance";
 
@@ -26,19 +26,6 @@ export function escapeCsvCell(
   }
 
   return str;
-}
-
-/**
- * Formats integer paise to a plain decimal INR string (`145000.00`) without
- * floating-point arithmetic.
- */
-function formatPaiseDecimal(amountPaise: number): string {
-  assertSafePaise(amountPaise);
-  const sign = amountPaise < 0 ? "-" : "";
-  const abs = Math.abs(amountPaise);
-  const whole = Math.trunc(abs / 100);
-  const frac = String(abs % 100).padStart(2, "0");
-  return `${sign}${whole}.${frac}`;
 }
 
 /**

@@ -137,6 +137,7 @@ export function SettingsView({ user }: SettingsViewProps) {
                   <button
                     key={opt.id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setTheme(opt.id)}
                     className={cn(
                       "flex flex-col items-center justify-center gap-2 rounded-xl border p-4 text-sm font-medium transition-colors",

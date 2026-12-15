@@ -14,6 +14,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   formatINR,
+  formatPaiseDecimal,
   parseRupeesToPaise,
   subtractPaise,
   sumPaise,
@@ -68,12 +69,6 @@ interface FormState {
   amountRupees: string;
   occurredOn: string;
   notes: string;
-}
-
-function formatPaiseForInput(amountPaise: number): string {
-  const whole = Math.trunc(amountPaise / 100);
-  const frac = String(amountPaise % 100).padStart(2, "0");
-  return `${whole}.${frac}`;
 }
 
 export function TransactionsView() {
@@ -201,7 +196,7 @@ export function TransactionsView() {
       description: tx.description,
       type: tx.type,
       categoryId: tx.categoryId,
-      amountRupees: formatPaiseForInput(tx.amountPaise),
+      amountRupees: formatPaiseDecimal(tx.amountPaise),
       occurredOn: tx.occurredOn,
       notes: tx.notes ?? "",
     });
