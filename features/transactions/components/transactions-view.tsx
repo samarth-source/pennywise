@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -12,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { deriveTransactions } from "@/lib/data/finance-selectors";
 import {
   formatINR,
   formatPaiseDecimal,
@@ -25,12 +27,16 @@ import {
   getMonthKeyFromDate,
 } from "@/lib/format/dates";
 import type {
+  Category,
   TransactionSortOption,
   TransactionType,
   TransactionWithCategory,
 } from "@/lib/types/finance";
-import { useMockFinance } from "@/components/providers/mock-finance-provider";
-import { SessionNoticeBanner } from "@/components/layout/session-notice-banner";
+import {
+  createTransactionAction,
+  deleteTransactionAction,
+  updateTransactionAction,
+} from "@/features/transactions/actions";
 import { getCategoryIcon } from "@/components/dashboard/category-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -71,14 +77,27 @@ interface FormState {
   notes: string;
 }
 
-export function TransactionsView() {
-  const {
-    snapshot,
-    getFilteredTransactions,
-    addTransaction,
-    updateTransaction,
-    deleteTransaction,
-  } = useMockFinance();
+interface TransactionsViewProps {
+  transactions: TransactionWithCategory[];
+  categories: Category[];
+  activeMonthKey: string;
+}
+
+function getTodayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function TransactionsView({
+  transactions,
+  categories,
+  activeMonthKey,
+}: TransactionsViewProps) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
 
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<TransactionType | "all">("all");
@@ -94,39 +113,33 @@ export function TransactionsView() {
     null,
   );
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [formState, setFormState] = useState<FormState>({
     description: "",
     type: "expense",
     categoryId: "",
     amountRupees: "",
-    occurredOn: "2026-12-07",
+    occurredOn: `${activeMonthKey}-01`,
     notes: "",
   });
 
   const availableMonths = useMemo(() => {
     const keys = new Set(
-      snapshot.transactions.map((tx) => getMonthKeyFromDate(tx.occurredOn)),
+      transactions.map((tx) => getMonthKeyFromDate(tx.occurredOn)),
     );
     return Array.from(keys).sort((a, b) => b.localeCompare(a));
-  }, [snapshot.transactions]);
+  }, [transactions]);
 
   const filteredTransactions = useMemo(
     () =>
-      getFilteredTransactions({
+      deriveTransactions(transactions, categories, {
         query,
         type: typeFilter,
         categoryId: categoryFilter,
         monthKey: monthFilter,
         sortBy,
       }),
-    [
-      getFilteredTransactions,
-      query,
-      typeFilter,
-      categoryFilter,
-      monthFilter,
-      sortBy,
-    ],
+    [transactions, categories, query, typeFilter, categoryFilter, monthFilter, sortBy],
   );
 
   const summary = useMemo(() => {
@@ -165,15 +178,15 @@ export function TransactionsView() {
 
   const categoriesForFormType = useMemo(
     () =>
-      snapshot.categories.filter(
+      categories.filter(
         (cat) => !cat.isArchived && cat.type === formState.type,
       ),
-    [snapshot.categories, formState.type],
+    [categories, formState.type],
   );
 
   const openAddDialog = () => {
     const defaultType: TransactionType = "expense";
-    const defaultCategory = snapshot.categories.find(
+    const defaultCategory = categories.find(
       (c) => !c.isArchived && c.type === defaultType,
     );
     setEditingTx(null);
@@ -183,7 +196,7 @@ export function TransactionsView() {
       type: defaultType,
       categoryId: defaultCategory?.id ?? "",
       amountRupees: "",
-      occurredOn: `${snapshot.activeMonthKey}-07`,
+      occurredOn: getTodayIsoDate(),
       notes: "",
     });
     setFormOpen(true);
@@ -204,7 +217,7 @@ export function TransactionsView() {
   };
 
   const handleTypeChange = (nextType: TransactionType) => {
-    const firstMatch = snapshot.categories.find(
+    const firstMatch = categories.find(
       (c) => !c.isArchived && c.type === nextType,
     );
     setFormState((prev) => ({
@@ -219,8 +232,8 @@ export function TransactionsView() {
     setFormError(null);
 
     const trimmedDesc = formState.description.trim();
-    if (trimmedDesc.length < 2 || trimmedDesc.length > 200) {
-      setFormError("Description must be between 2 and 200 characters.");
+    if (trimmedDesc.length < 1 || trimmedDesc.length > 200) {
+      setFormError("Description must be between 1 and 200 characters.");
       return;
     }
 
@@ -258,22 +271,34 @@ export function TransactionsView() {
       notes: formState.notes.trim() || null,
     };
 
-    const result = editingTx
-      ? updateTransaction(editingTx.id, payload)
-      : addTransaction(payload);
+    startTransition(async () => {
+      const result = editingTx
+        ? await updateTransactionAction({ ...payload, id: editingTx.id })
+        : await createTransactionAction(payload);
 
-    if (!result.ok) {
-      setFormError(result.error ?? "Unable to save transaction.");
-      return;
-    }
+      if (!result.ok) {
+        setFormError(result.error ?? "Unable to save transaction.");
+        return;
+      }
 
-    setFormOpen(false);
+      setFormOpen(false);
+      router.refresh();
+    });
   };
 
   const handleConfirmDelete = () => {
     if (!deletingTx) return;
-    deleteTransaction(deletingTx.id);
-    setDeletingTx(null);
+    setDeleteError(null);
+
+    startTransition(async () => {
+      const result = await deleteTransactionAction(deletingTx.id);
+      if (!result.ok) {
+        setDeleteError(result.error ?? "Unable to delete transaction.");
+        return;
+      }
+      setDeletingTx(null);
+      router.refresh();
+    });
   };
 
   return (
@@ -297,8 +322,6 @@ export function TransactionsView() {
           Add Transaction
         </Button>
       </div>
-
-      <SessionNoticeBanner />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card>
@@ -382,7 +405,7 @@ export function TransactionsView() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All categories</SelectItem>
-                {snapshot.categories.map((cat) => (
+                {categories.map((cat) => (
                   <SelectItem key={cat.id} value={cat.id}>
                     {cat.name}
                   </SelectItem>
@@ -425,8 +448,8 @@ export function TransactionsView() {
           {hasActiveFilters && (
             <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground">
               <span>
-                Showing {filteredTransactions.length} of{" "}
-                {snapshot.transactions.length} transactions
+                Showing {filteredTransactions.length} of {transactions.length}{" "}
+                transactions
               </span>
               <Button
                 type="button"
@@ -444,10 +467,14 @@ export function TransactionsView() {
           {filteredTransactions.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-lg border border-dashed py-12 text-center">
               <p className="text-sm font-medium text-foreground">
-                No transactions match your current filters
+                {transactions.length === 0
+                  ? "No transactions recorded yet"
+                  : "No transactions match your current filters"}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Try clearing filters or add a new income or expense entry.
+                {transactions.length === 0
+                  ? "Add your first income or expense entry to start tracking."
+                  : "Try clearing filters or add a new income or expense entry."}
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 {hasActiveFilters && (
@@ -583,7 +610,10 @@ export function TransactionsView() {
                                 size="icon"
                                 className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
                                 aria-label={`Delete ${tx.description}`}
-                                onClick={() => setDeletingTx(tx)}
+                                onClick={() => {
+                                  setDeleteError(null);
+                                  setDeletingTx(tx);
+                                }}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
@@ -602,7 +632,10 @@ export function TransactionsView() {
                   const Icon = getCategoryIcon(tx.category.icon);
                   const isIncome = tx.type === "income";
                   return (
-                    <li key={tx.id} className="space-y-2.5 py-3.5 first:pt-1 last:pb-1">
+                    <li
+                      key={tx.id}
+                      className="space-y-2.5 py-3.5 first:pt-1 last:pb-1"
+                    >
                       <div className="flex items-start justify-between gap-3">
                         <div className="flex min-w-0 items-center gap-2.5">
                           <span
@@ -677,7 +710,10 @@ export function TransactionsView() {
                             variant="ghost"
                             size="sm"
                             className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            onClick={() => setDeletingTx(tx)}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeletingTx(tx);
+                            }}
                           >
                             Delete
                           </Button>
@@ -700,8 +736,7 @@ export function TransactionsView() {
               {editingTx ? "Edit Transaction" : "Add Transaction"}
             </DialogTitle>
             <DialogDescription>
-              Enter amounts in INR (e.g. 1250 or 1250.50). Changes update all
-              session views immediately.
+              Enter amounts in INR (e.g. 1250 or 1250.50).
             </DialogDescription>
           </DialogHeader>
 
@@ -714,6 +749,7 @@ export function TransactionsView() {
                   onValueChange={(value) =>
                     handleTypeChange(value as TransactionType)
                   }
+                  disabled={isPending}
                 >
                   <SelectTrigger id="tx-type">
                     <SelectValue />
@@ -731,6 +767,7 @@ export function TransactionsView() {
                   id="tx-date"
                   type="date"
                   required
+                  disabled={isPending}
                   value={formState.occurredOn}
                   onChange={(e) =>
                     setFormState((prev) => ({
@@ -748,6 +785,7 @@ export function TransactionsView() {
                 id="tx-description"
                 required
                 maxLength={200}
+                disabled={isPending}
                 placeholder="e.g. BigBasket Weekly Groceries"
                 value={formState.description}
                 onChange={(e) =>
@@ -767,6 +805,7 @@ export function TransactionsView() {
                   onValueChange={(value) =>
                     setFormState((prev) => ({ ...prev, categoryId: value }))
                   }
+                  disabled={isPending}
                 >
                   <SelectTrigger id="tx-category">
                     <SelectValue placeholder="Select category" />
@@ -788,6 +827,7 @@ export function TransactionsView() {
                   type="text"
                   inputMode="decimal"
                   required
+                  disabled={isPending}
                   placeholder="e.g. 2450.00"
                   value={formState.amountRupees}
                   onChange={(e) =>
@@ -805,6 +845,8 @@ export function TransactionsView() {
               <Textarea
                 id="tx-notes"
                 rows={2}
+                maxLength={500}
+                disabled={isPending}
                 placeholder="Optional memo or reference..."
                 value={formState.notes}
                 onChange={(e) =>
@@ -824,11 +866,16 @@ export function TransactionsView() {
                 type="button"
                 variant="outline"
                 onClick={() => setFormOpen(false)}
+                disabled={isPending}
               >
                 Cancel
               </Button>
-              <Button type="submit">
-                {editingTx ? "Save Changes" : "Add Transaction"}
+              <Button type="submit" disabled={isPending}>
+                {isPending
+                  ? "Saving..."
+                  : editingTx
+                    ? "Save Changes"
+                    : "Add Transaction"}
               </Button>
             </DialogFooter>
           </form>
@@ -839,15 +886,17 @@ export function TransactionsView() {
       <Dialog
         open={Boolean(deletingTx)}
         onOpenChange={(open) => {
-          if (!open) setDeletingTx(null);
+          if (!open && !isPending) {
+            setDeletingTx(null);
+            setDeleteError(null);
+          }
         }}
       >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Delete Transaction</DialogTitle>
             <DialogDescription>
-              Are you sure you want to remove this entry from your current
-              session?
+              Are you sure you want to permanently remove this transaction?
             </DialogDescription>
           </DialogHeader>
 
@@ -866,11 +915,18 @@ export function TransactionsView() {
             </div>
           )}
 
+          {deleteError && (
+            <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive">
+              {deleteError}
+            </p>
+          )}
+
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
               onClick={() => setDeletingTx(null)}
+              disabled={isPending}
             >
               Cancel
             </Button>
@@ -878,8 +934,9 @@ export function TransactionsView() {
               type="button"
               variant="destructive"
               onClick={handleConfirmDelete}
+              disabled={isPending}
             >
-              Delete Transaction
+              {isPending ? "Deleting..." : "Delete Transaction"}
             </Button>
           </DialogFooter>
         </DialogContent>

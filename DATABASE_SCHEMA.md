@@ -8,7 +8,7 @@
 - **Default Currency:** `INR` (ISO-4217 code `'INR'`, symbol `₹`).
 - **Storage Unit:** Integer **paise** stored in PostgreSQL `BIGINT` columns (`amount_paise`, `limit_paise`, `opening_balance_paise`), where `₹1.00 = 100 paise`.
 - **JavaScript Safe-Integer Bounds:** Every `BIGINT` money column enforces `<= 9000000000000000` (within `Number.MAX_SAFE_INTEGER = 9,007,199,254,740,991`), paired with `assertSafePaise()` in TypeScript.
-- **Cross-Tenant Integrity:** `categories` and `recurring_rules` expose `UNIQUE (user_id, id)` so `transactions`, `budgets`, and `recurring_rules` enforce composite `(user_id, category_id)` foreign keys in addition to RLS `WITH CHECK` policies.
+- **Cross-Tenant Integrity:** `categories` and `recurring_rules` expose `UNIQUE (user_id, id)` so `transactions`, `budgets`, and `recurring_rules` enforce composite `(user_id, category_id)` and `(user_id, recurring_rule_id)` foreign keys in addition to RLS `WITH CHECK` policies. `fk_transactions_user_recurring_rule` uses PostgreSQL 15+ `ON DELETE SET NULL (recurring_rule_id)` so deleting a recurring rule clears `recurring_rule_id` without modifying `user_id`.
 - **Non-Destructive Migration Policy:** Migrations are strictly forward-only and additive. Never run `DROP TABLE ... CASCADE` rollback scripts on populated finance tables.
 - **Restricted RPC Permissions:** User-invoked RPCs (`process_due_recurring_rules`, `reassign_and_delete_category`) use `SECURITY INVOKER`, explicit `auth.uid()` guards, `REVOKE ALL ... FROM PUBLIC`, and `GRANT EXECUTE ... TO authenticated`. Trigger-only `handle_new_user()` revokes execute from `public`, `anon`, and `authenticated`.
 
@@ -21,7 +21,7 @@ auth.users (Supabase Auth)
   ├── 1:1 ──▶ profiles (currency = 'INR', month_start_day, opening_balance_paise)
   ├── 1:N ──▶ categories (income | expense, unique(user_id, id))
   ├── 1:N ──▶ recurring_rules ──▶ categories (user_id, category_id)
-  ├── 1:N ──▶ transactions ─────▶ categories (user_id, category_id), recurring_rules (optional)
+  ├── 1:N ──▶ transactions ─────▶ categories (user_id, category_id), recurring_rules (user_id, recurring_rule_id)
   └── 1:N ──▶ budgets ──────────▶ categories (user_id, category_id, per month)
 ```
 
@@ -120,7 +120,7 @@ create table if not exists public.transactions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
   category_id uuid not null,
-  recurring_rule_id uuid references public.recurring_rules(id) on delete set null,
+  recurring_rule_id uuid,
   type text not null check (type in ('income', 'expense')),
   amount_paise bigint not null
     check (amount_paise > 0 and amount_paise <= 9000000000000000),
@@ -133,7 +133,11 @@ create table if not exists public.transactions (
   constraint fk_transactions_user_category
     foreign key (user_id, category_id)
     references public.categories(user_id, id)
-    on delete restrict
+    on delete restrict,
+  constraint fk_transactions_user_recurring_rule
+    foreign key (user_id, recurring_rule_id)
+    references public.recurring_rules(user_id, id)
+    on delete set null (recurring_rule_id)
 );
 
 create index if not exists idx_transactions_user_occurred_on
@@ -186,7 +190,10 @@ The full SQL for RLS policies, `handle_new_user()` (plus idempotent backfill for
   - Executed **only** on explicit user request (`"Process Due Rules"`), not on `/dashboard` or `/recurring` page loads.
   - Uses `FOR UPDATE SKIP LOCKED`, caps catch-up runs at **24 occurrences per rule per call**, generates deterministic `occurrence_key = rule_id || ':' || due_date` with `ON CONFLICT DO NOTHING`, and advances `next_run_date`.
 - **Explicit Budget Conflict Handling (`reassign_and_delete_category`)**:
+  - Explicitly rejects `NULL` or invalid `p_budget_conflict` values (`Invalid budget conflict strategy: NULL`).
   - Defaults to `p_budget_conflict = 'reject'` and throws `BUDGET_CONFLICT` listing conflicting months if both source and target categories have budgets in the same month.
   - Supports explicit `'keep_target'` or `'sum_limits'` resolution when confirmed by the user.
-- **Optional Sample Data Seeding**:
-  - Handled via an explicit, user-confirmed Server Action (Milestone 3.4) using `ON CONFLICT DO NOTHING` so real user records are never overwritten.
+- **Idempotent Existing-User Backfill**:
+  - Inserts missing `profiles` rows (`ON CONFLICT (id) DO NOTHING`) and evaluates each default category individually per user (`ON CONFLICT (user_id, lower(trim(name)), type) DO NOTHING`), preserving all existing user-created categories.
+- **Optional Sample-Data Seeding *(Deferred to Milestone 3.4)***:
+  - Intentionally deferred from `0001_initial_schema.sql` to Milestone 3.4, where it will require explicit user confirmation in the UI and use `ON CONFLICT DO NOTHING` so real user records are never overwritten.

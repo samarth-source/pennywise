@@ -92,7 +92,7 @@ create table if not exists public.transactions (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
   category_id uuid not null,
-  recurring_rule_id uuid references public.recurring_rules(id) on delete set null,
+  recurring_rule_id uuid,
   type text not null check (type in ('income', 'expense')),
   amount_paise bigint not null
     check (amount_paise > 0 and amount_paise <= 9000000000000000),
@@ -106,7 +106,11 @@ create table if not exists public.transactions (
   constraint fk_transactions_user_category
     foreign key (user_id, category_id)
     references public.categories(user_id, id)
-    on delete restrict
+    on delete restrict,
+  constraint fk_transactions_user_recurring_rule
+    foreign key (user_id, recurring_rule_id)
+    references public.recurring_rules(user_id, id)
+    on delete set null (recurring_rule_id)
 );
 
 create index if not exists idx_transactions_user_occurred_on
@@ -298,10 +302,7 @@ cross join (
     ('Healthcare', 'expense', '#dc2626', 'heart-pulse'),
     ('Subscriptions', 'expense', '#78716c', 'repeat')
 ) as seed(name, type, color, icon)
-where not exists (
-  select 1 from public.categories c where c.user_id = u.id
-)
-on conflict do nothing;
+on conflict (user_id, lower(trim(name)), type) do nothing;
 
 -- 9. Explicit Recurring Rule Processing RPC (SECURITY INVOKER, RLS-enforced)
 -- Invoked explicitly by the user via "Process Due Rules" (not on page load).
@@ -438,8 +439,9 @@ begin
     raise exception 'Replacement category must be different from the deleted category';
   end if;
 
-  if p_budget_conflict not in ('reject', 'keep_target', 'sum_limits') then
-    raise exception 'Invalid budget conflict strategy: %', p_budget_conflict;
+  if p_budget_conflict is null
+     or p_budget_conflict not in ('reject', 'keep_target', 'sum_limits') then
+    raise exception 'Invalid budget conflict strategy: %', coalesce(p_budget_conflict, 'NULL');
   end if;
 
   select * into v_source
@@ -539,3 +541,10 @@ $$;
 
 revoke all on function public.reassign_and_delete_category(uuid, uuid, text) from public;
 grant execute on function public.reassign_and_delete_category(uuid, uuid, text) to authenticated;
+
+-- 11. Optional Sample-Data Seeding (Deferred to Milestone 3.4)
+-- Intentionally omitted from 0001_initial_schema.sql so the core schema
+-- migration contains only production tables, RLS policies, onboarding triggers,
+-- and transactional RPCs. Optional, explicitly confirmed sample-data seeding
+-- (using ON CONFLICT DO NOTHING and never overwriting real user records) is
+-- deferred to Milestone 3.4.

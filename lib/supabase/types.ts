@@ -195,11 +195,11 @@ export type Database = {
             referencedColumns: ["user_id", "id"];
           },
           {
-            foreignKeyName: "transactions_recurring_rule_id_fkey";
-            columns: ["recurring_rule_id"];
+            foreignKeyName: "fk_transactions_user_recurring_rule";
+            columns: ["user_id", "recurring_rule_id"];
             isOneToOne: false;
             referencedRelation: "recurring_rules";
-            referencedColumns: ["id"];
+            referencedColumns: ["user_id", "id"];
           },
         ];
       };

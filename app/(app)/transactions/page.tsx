@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { requireUser } from "@/lib/auth/dal";
+import { getLiveTransactionsPageData } from "@/lib/data/supabase-finance-repository";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TransactionsView } from "@/features/transactions/components/transactions-view";
 
@@ -9,8 +9,16 @@ export const metadata: Metadata = {
 };
 
 async function TransactionsContent() {
-  await requireUser();
-  return <TransactionsView />;
+  const { transactions, categories, activeMonthKey } =
+    await getLiveTransactionsPageData();
+
+  return (
+    <TransactionsView
+      transactions={transactions}
+      categories={categories}
+      activeMonthKey={activeMonthKey}
+    />
+  );
 }
 
 export default function TransactionsPage() {

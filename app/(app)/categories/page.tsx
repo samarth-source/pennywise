@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { requireUser } from "@/lib/auth/dal";
+import { getLiveCategoriesPageData } from "@/lib/data/supabase-finance-repository";
 import { Skeleton } from "@/components/ui/skeleton";
 import { CategoriesView } from "@/features/categories/components/categories-view";
 
@@ -9,8 +9,15 @@ export const metadata: Metadata = {
 };
 
 async function CategoriesContent() {
-  await requireUser();
-  return <CategoriesView />;
+  const { categories, linkCountsByCategoryId } =
+    await getLiveCategoriesPageData();
+
+  return (
+    <CategoriesView
+      categories={categories}
+      linkCountsByCategoryId={linkCountsByCategoryId}
+    />
+  );
 }
 
 export default function CategoriesPage() {

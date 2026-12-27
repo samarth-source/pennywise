@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
-import { requireUser } from "@/lib/auth/dal";
+import { getLiveBudgetsPageData } from "@/lib/data/supabase-finance-repository";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BudgetsView } from "@/features/budgets/components/budgets-view";
 
@@ -9,8 +9,17 @@ export const metadata: Metadata = {
 };
 
 async function BudgetsContent() {
-  await requireUser();
-  return <BudgetsView />;
+  const { activeMonthKey, availableMonths, budgetsByMonth, expenseCategories } =
+    await getLiveBudgetsPageData();
+
+  return (
+    <BudgetsView
+      activeMonthKey={activeMonthKey}
+      availableMonths={availableMonths}
+      budgetsByMonth={budgetsByMonth}
+      expenseCategories={expenseCategories}
+    />
+  );
 }
 
 export default function BudgetsPage() {

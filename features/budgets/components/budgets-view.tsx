@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
 import { AlertTriangle, Pencil, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -11,10 +12,16 @@ import {
   subtractPaise,
   sumPaise,
 } from "@/lib/format/currency";
-import { formatMonthLabel, getMonthKeyFromDate } from "@/lib/format/dates";
-import type { BudgetStatus, BudgetWithProgress } from "@/lib/types/finance";
-import { useMockFinance } from "@/components/providers/mock-finance-provider";
-import { SessionNoticeBanner } from "@/components/layout/session-notice-banner";
+import { formatMonthLabel } from "@/lib/format/dates";
+import type {
+  BudgetStatus,
+  BudgetWithProgress,
+  Category,
+} from "@/lib/types/finance";
+import {
+  deleteBudgetAction,
+  upsertBudgetAction,
+} from "@/features/budgets/actions";
 import { getCategoryIcon } from "@/components/dashboard/category-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,42 +75,37 @@ const STATUS_META: Record<
   },
 };
 
-export function BudgetsView() {
-  const { snapshot, getBudgetsForMonth, upsertBudget, deleteBudget } =
-    useMockFinance();
+interface BudgetsViewProps {
+  activeMonthKey: string;
+  availableMonths: string[];
+  budgetsByMonth: Record<string, BudgetWithProgress[]>;
+  expenseCategories: Category[];
+}
 
-  const availableMonths = useMemo(() => {
-    const keys = new Set<string>([snapshot.activeMonthKey]);
-    for (const tx of snapshot.transactions) {
-      keys.add(getMonthKeyFromDate(tx.occurredOn));
-    }
-    for (const b of snapshot.budgets) {
-      keys.add(getMonthKeyFromDate(b.month));
-    }
-    return Array.from(keys).sort((a, b) => b.localeCompare(a));
-  }, [snapshot.activeMonthKey, snapshot.transactions, snapshot.budgets]);
+export function BudgetsView({
+  activeMonthKey,
+  availableMonths,
+  budgetsByMonth,
+  expenseCategories,
+}: BudgetsViewProps) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
 
-  const [selectedMonth, setSelectedMonth] = useState(snapshot.activeMonthKey);
+  const [selectedMonth, setSelectedMonth] = useState(activeMonthKey);
   const [formOpen, setFormOpen] = useState(false);
   const [editingBudget, setEditingBudget] =
     useState<BudgetWithProgress | null>(null);
   const [deletingBudget, setDeletingBudget] =
     useState<BudgetWithProgress | null>(null);
   const [categoryId, setCategoryId] = useState("");
+  const [budgetMonth, setBudgetMonth] = useState(activeMonthKey);
   const [limitRupees, setLimitRupees] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const budgets = useMemo(
-    () => getBudgetsForMonth(selectedMonth),
-    [getBudgetsForMonth, selectedMonth],
-  );
-
-  const expenseCategories = useMemo(
-    () =>
-      snapshot.categories.filter(
-        (c) => !c.isArchived && c.type === "expense",
-      ),
-    [snapshot.categories],
+    () => budgetsByMonth[selectedMonth] ?? [],
+    [budgetsByMonth, selectedMonth],
   );
 
   const summary = useMemo(() => {
@@ -135,6 +137,7 @@ export function BudgetsView() {
 
     setEditingBudget(null);
     setCategoryId(firstUnbudgeted?.id ?? "");
+    setBudgetMonth(selectedMonth);
     setLimitRupees("");
     setFormError(null);
     setFormOpen(true);
@@ -143,6 +146,7 @@ export function BudgetsView() {
   const openEditDialog = (budget: BudgetWithProgress) => {
     setEditingBudget(budget);
     setCategoryId(budget.category.id);
+    setBudgetMonth(budget.month.slice(0, 7));
     setLimitRupees(formatPaiseDecimal(budget.limitPaise));
     setFormError(null);
     setFormOpen(true);
@@ -154,6 +158,11 @@ export function BudgetsView() {
 
     if (!categoryId) {
       setFormError("Please select an expense category.");
+      return;
+    }
+
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(budgetMonth)) {
+      setFormError("Please choose a valid budget month (YYYY-MM).");
       return;
     }
 
@@ -172,24 +181,37 @@ export function BudgetsView() {
       return;
     }
 
-    const result = upsertBudget({
-      categoryId,
-      month: selectedMonth,
-      limitPaise,
+    startTransition(async () => {
+      const result = await upsertBudgetAction({
+        categoryId,
+        month: budgetMonth,
+        limitPaise,
+      });
+
+      if (!result.ok) {
+        setFormError(result.error ?? "Unable to save budget.");
+        return;
+      }
+
+      setSelectedMonth(budgetMonth);
+      setFormOpen(false);
+      router.refresh();
     });
-
-    if (!result.ok) {
-      setFormError(result.error ?? "Unable to save budget.");
-      return;
-    }
-
-    setFormOpen(false);
   };
 
   const handleConfirmDelete = () => {
     if (!deletingBudget) return;
-    deleteBudget(deletingBudget.id);
-    setDeletingBudget(null);
+    setDeleteError(null);
+
+    startTransition(async () => {
+      const result = await deleteBudgetAction(deletingBudget.id);
+      if (!result.ok) {
+        setDeleteError(result.error ?? "Unable to delete budget.");
+        return;
+      }
+      setDeletingBudget(null);
+      router.refresh();
+    });
   };
 
   return (
@@ -230,8 +252,6 @@ export function BudgetsView() {
           </Button>
         </div>
       </div>
-
-      <SessionNoticeBanner />
 
       {summary.alertCount > 0 && (
         <div className="flex items-start gap-3 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-900 dark:text-red-200">
@@ -318,6 +338,7 @@ export function BudgetsView() {
               size="sm"
               className="mt-4 gap-1.5"
               onClick={openCreateDialog}
+              disabled={expenseCategories.length === 0}
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               Set First Budget
@@ -378,7 +399,10 @@ export function BudgetsView() {
                       size="icon"
                       className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
                       aria-label={`Delete ${budget.category.name} budget`}
-                      onClick={() => setDeletingBudget(budget)}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeletingBudget(budget);
+                      }}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -443,30 +467,43 @@ export function BudgetsView() {
               {editingBudget ? "Edit Monthly Budget" : "Set Monthly Budget"}
             </DialogTitle>
             <DialogDescription>
-              Configure an INR spending cap for{" "}
-              {formatMonthLabel(selectedMonth, true)}.
+              Configure an INR spending cap for a category and month.
             </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="budget-category">Expense Category</Label>
-              <Select
-                value={categoryId}
-                onValueChange={setCategoryId}
-                disabled={Boolean(editingBudget)}
-              >
-                <SelectTrigger id="budget-category">
-                  <SelectValue placeholder="Select category" />
-                </SelectTrigger>
-                <SelectContent>
-                  {expenseCategories.map((cat) => (
-                    <SelectItem key={cat.id} value={cat.id}>
-                      {cat.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="budget-category">Expense Category</Label>
+                <Select
+                  value={categoryId}
+                  onValueChange={setCategoryId}
+                  disabled={Boolean(editingBudget) || isPending}
+                >
+                  <SelectTrigger id="budget-category">
+                    <SelectValue placeholder="Select category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {expenseCategories.map((cat) => (
+                      <SelectItem key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="budget-month">Month</Label>
+                <Input
+                  id="budget-month"
+                  type="month"
+                  required
+                  disabled={Boolean(editingBudget) || isPending}
+                  value={budgetMonth}
+                  onChange={(e) => setBudgetMonth(e.target.value)}
+                />
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -476,6 +513,7 @@ export function BudgetsView() {
                 type="text"
                 inputMode="decimal"
                 required
+                disabled={isPending}
                 placeholder="e.g. 10000.00"
                 value={limitRupees}
                 onChange={(e) => setLimitRupees(e.target.value)}
@@ -493,11 +531,16 @@ export function BudgetsView() {
                 type="button"
                 variant="outline"
                 onClick={() => setFormOpen(false)}
+                disabled={isPending}
               >
                 Cancel
               </Button>
-              <Button type="submit">
-                {editingBudget ? "Save Limit" : "Save Budget"}
+              <Button type="submit" disabled={isPending}>
+                {isPending
+                  ? "Saving..."
+                  : editingBudget
+                    ? "Save Limit"
+                    : "Save Budget"}
               </Button>
             </DialogFooter>
           </form>
@@ -508,7 +551,10 @@ export function BudgetsView() {
       <Dialog
         open={Boolean(deletingBudget)}
         onOpenChange={(open) => {
-          if (!open) setDeletingBudget(null);
+          if (!open && !isPending) {
+            setDeletingBudget(null);
+            setDeleteError(null);
+          }
         }}
       >
         <DialogContent>
@@ -526,11 +572,19 @@ export function BudgetsView() {
               ? Transactions in this category will remain untouched.
             </DialogDescription>
           </DialogHeader>
+
+          {deleteError && (
+            <p className="rounded-md bg-destructive/10 px-3 py-2 text-xs font-medium text-destructive">
+              {deleteError}
+            </p>
+          )}
+
           <DialogFooter>
             <Button
               type="button"
               variant="outline"
               onClick={() => setDeletingBudget(null)}
+              disabled={isPending}
             >
               Cancel
             </Button>
@@ -538,8 +592,9 @@ export function BudgetsView() {
               type="button"
               variant="destructive"
               onClick={handleConfirmDelete}
+              disabled={isPending}
             >
-              Delete Budget
+              {isPending ? "Removing..." : "Delete Budget"}
             </Button>
           </DialogFooter>
         </DialogContent>

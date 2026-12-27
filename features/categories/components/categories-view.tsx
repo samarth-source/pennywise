@@ -1,12 +1,18 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { AlertCircle, Pencil, Plus, Trash2 } from "lucide-react";
+import { useMemo, useState, useTransition } from "react";
+import { useRouter } from "next/navigation";
+import { AlertCircle, AlertTriangle, Pencil, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { formatINR } from "@/lib/format/currency";
+import type { CategoryLinkCounts } from "@/lib/data/supabase-finance-repository";
 import type { CategoryWithStats, TransactionType } from "@/lib/types/finance";
-import { useMockFinance } from "@/components/providers/mock-finance-provider";
-import { SessionNoticeBanner } from "@/components/layout/session-notice-banner";
+import {
+  createCategoryAction,
+  deleteCategoryAction,
+  reassignAndDeleteCategoryAction,
+  updateCategoryAction,
+} from "@/features/categories/actions";
 import { getCategoryIcon } from "@/components/dashboard/category-icon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -62,15 +68,19 @@ const CATEGORY_ICONS = [
   { value: "repeat", label: "Subscriptions" },
 ];
 
-export function CategoriesView() {
-  const {
-    snapshot,
-    categoriesWithStats,
-    addCategory,
-    updateCategory,
-    deleteCategory,
-    reassignAndDeleteCategory,
-  } = useMockFinance();
+type ConflictResolution = "keep_target" | "sum_limits";
+
+interface CategoriesViewProps {
+  categories: CategoryWithStats[];
+  linkCountsByCategoryId: Record<string, CategoryLinkCounts>;
+}
+
+export function CategoriesView({
+  categories,
+  linkCountsByCategoryId,
+}: CategoriesViewProps) {
+  const router = useRouter();
+  const [isPending, startTransition] = useTransition();
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingCat, setEditingCat] = useState<CategoryWithStats | null>(null);
@@ -78,6 +88,9 @@ export function CategoriesView() {
     null,
   );
   const [reassignTargetId, setReassignTargetId] = useState("");
+  const [conflictMonths, setConflictMonths] = useState<string[] | null>(null);
+  const [conflictStrategy, setConflictStrategy] =
+    useState<ConflictResolution>("keep_target");
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const [name, setName] = useState("");
@@ -87,46 +100,35 @@ export function CategoriesView() {
   const [formError, setFormError] = useState<string | null>(null);
 
   const incomeCategories = useMemo(
-    () => categoriesWithStats.filter((c) => c.type === "income"),
-    [categoriesWithStats],
+    () => categories.filter((c) => c.type === "income"),
+    [categories],
   );
   const expenseCategories = useMemo(
-    () => categoriesWithStats.filter((c) => c.type === "expense"),
-    [categoriesWithStats],
+    () => categories.filter((c) => c.type === "expense"),
+    [categories],
   );
 
   const deletingLinkCounts = useMemo(() => {
     if (!deletingCat) {
       return { transactions: 0, budgets: 0, recurring: 0, total: 0 };
     }
-    const transactions = snapshot.transactions.filter(
-      (tx) => tx.categoryId === deletingCat.id,
-    ).length;
-    const budgets = snapshot.budgets.filter(
-      (b) => b.categoryId === deletingCat.id,
-    ).length;
-    const recurring = snapshot.recurringRules.filter(
-      (r) => r.categoryId === deletingCat.id,
-    ).length;
-    return {
-      transactions,
-      budgets,
-      recurring,
-      total: transactions + budgets + recurring,
+    const counts = linkCountsByCategoryId[deletingCat.id] ?? {
+      transactions: 0,
+      budgets: 0,
+      recurring: 0,
     };
-  }, [
-    deletingCat,
-    snapshot.transactions,
-    snapshot.budgets,
-    snapshot.recurringRules,
-  ]);
+    return {
+      ...counts,
+      total: counts.transactions + counts.budgets + counts.recurring,
+    };
+  }, [deletingCat, linkCountsByCategoryId]);
 
   const reassignmentCandidates = useMemo(() => {
     if (!deletingCat) return [];
-    return categoriesWithStats.filter(
+    return categories.filter(
       (c) => c.id !== deletingCat.id && c.type === deletingCat.type,
     );
-  }, [deletingCat, categoriesWithStats]);
+  }, [deletingCat, categories]);
 
   const openAddDialog = (defaultType: TransactionType = "expense") => {
     setEditingCat(null);
@@ -151,7 +153,9 @@ export function CategoriesView() {
   const openDeleteDialog = (cat: CategoryWithStats) => {
     setDeletingCat(cat);
     setDeleteError(null);
-    const candidates = categoriesWithStats.filter(
+    setConflictMonths(null);
+    setConflictStrategy("keep_target");
+    const candidates = categories.filter(
       (c) => c.id !== cat.id && c.type === cat.type,
     );
     setReassignTargetId(candidates[0]?.id ?? "");
@@ -167,45 +171,76 @@ export function CategoriesView() {
       return;
     }
 
-    const payload = { name: trimmed, type, color, icon };
-    const result = editingCat
-      ? updateCategory(editingCat.id, payload)
-      : addCategory(payload);
+    startTransition(async () => {
+      const result = editingCat
+        ? await updateCategoryAction({
+            id: editingCat.id,
+            name: trimmed,
+            type,
+            color,
+            icon,
+          })
+        : await createCategoryAction({
+            name: trimmed,
+            type,
+            color,
+            icon,
+          });
 
-    if (!result.ok) {
-      setFormError(result.error ?? "Unable to save category.");
-      return;
-    }
-    setFormOpen(false);
+      if (!result.ok) {
+        setFormError(result.error ?? "Unable to save category.");
+        return;
+      }
+
+      setFormOpen(false);
+      router.refresh();
+    });
   };
 
   const handleConfirmDelete = () => {
     if (!deletingCat) return;
     setDeleteError(null);
 
-    if (deletingLinkCounts.total === 0) {
-      const res = deleteCategory(deletingCat.id);
-      if (!res.ok) {
-        setDeleteError(res.error ?? "Unable to delete category.");
+    startTransition(async () => {
+      if (deletingLinkCounts.total === 0) {
+        const res = await deleteCategoryAction(deletingCat.id);
+        if (!res.ok) {
+          setDeleteError(res.error ?? "Unable to delete category.");
+          return;
+        }
+        setDeletingCat(null);
+        router.refresh();
         return;
       }
+
+      if (!reassignTargetId) {
+        setDeleteError(
+          "Create another category of the same type before reassigning and deleting.",
+        );
+        return;
+      }
+
+      const strategy = conflictMonths ? conflictStrategy : "reject";
+      const res = await reassignAndDeleteCategoryAction({
+        sourceId: deletingCat.id,
+        targetId: reassignTargetId,
+        budgetConflict: strategy,
+      });
+
+      if (!res.ok) {
+        if (res.code === "BUDGET_CONFLICT") {
+          setConflictMonths(res.conflictMonths ?? []);
+          setDeleteError(null);
+          return;
+        }
+        setDeleteError(res.error ?? "Unable to reassign and delete category.");
+        return;
+      }
+
       setDeletingCat(null);
-      return;
-    }
-
-    if (!reassignTargetId) {
-      setDeleteError(
-        "Create another category of the same type before reassigning and deleting.",
-      );
-      return;
-    }
-
-    const res = reassignAndDeleteCategory(deletingCat.id, reassignTargetId);
-    if (!res.ok) {
-      setDeleteError(res.error ?? "Unable to reassign and delete category.");
-      return;
-    }
-    setDeletingCat(null);
+      setConflictMonths(null);
+      router.refresh();
+    });
   };
 
   const renderSection = (
@@ -331,8 +366,6 @@ export function CategoriesView() {
         </Button>
       </div>
 
-      <SessionNoticeBanner />
-
       {renderSection(
         "Income Categories",
         `${incomeCategories.length} categories tracking inflows`,
@@ -370,6 +403,7 @@ export function CategoriesView() {
                   placeholder="e.g. Investments"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
+                  disabled={isPending}
                 />
               </div>
 
@@ -378,7 +412,7 @@ export function CategoriesView() {
                 <Select
                   value={type}
                   onValueChange={(val) => setType(val as TransactionType)}
-                  disabled={Boolean(editingCat)}
+                  disabled={Boolean(editingCat) || isPending}
                 >
                   <SelectTrigger id="cat-type">
                     <SelectValue />
@@ -393,7 +427,11 @@ export function CategoriesView() {
 
             <div className="space-y-1.5">
               <Label htmlFor="cat-icon">Icon</Label>
-              <Select value={icon} onValueChange={setIcon}>
+              <Select
+                value={icon}
+                onValueChange={setIcon}
+                disabled={isPending}
+              >
                 <SelectTrigger id="cat-icon">
                   <SelectValue />
                 </SelectTrigger>
@@ -416,6 +454,7 @@ export function CategoriesView() {
                     <button
                       key={swatch.hex}
                       type="button"
+                      disabled={isPending}
                       onClick={() => setColor(swatch.hex)}
                       title={swatch.label}
                       aria-label={`Select color ${swatch.label}`}
@@ -444,11 +483,16 @@ export function CategoriesView() {
                 type="button"
                 variant="outline"
                 onClick={() => setFormOpen(false)}
+                disabled={isPending}
               >
                 Cancel
               </Button>
-              <Button type="submit">
-                {editingCat ? "Save Category" : "Create Category"}
+              <Button type="submit" disabled={isPending}>
+                {isPending
+                  ? "Saving..."
+                  : editingCat
+                    ? "Save Category"
+                    : "Create Category"}
               </Button>
             </DialogFooter>
           </form>
@@ -459,7 +503,10 @@ export function CategoriesView() {
       <Dialog
         open={Boolean(deletingCat)}
         onOpenChange={(open) => {
-          if (!open) setDeletingCat(null);
+          if (!open && !isPending) {
+            setDeletingCat(null);
+            setConflictMonths(null);
+          }
         }}
       >
         <DialogContent>
@@ -502,7 +549,11 @@ export function CategoriesView() {
                   </Label>
                   <Select
                     value={reassignTargetId}
-                    onValueChange={setReassignTargetId}
+                    onValueChange={(value) => {
+                      setReassignTargetId(value);
+                      setConflictMonths(null);
+                    }}
+                    disabled={isPending}
                   >
                     <SelectTrigger id="reassign-target">
                       <SelectValue placeholder="Choose replacement category" />
@@ -522,6 +573,56 @@ export function CategoriesView() {
                   these items to. Create a replacement category first.
                 </p>
               )}
+
+              {conflictMonths !== null && (
+                <div className="space-y-3 rounded-lg border border-red-500/35 bg-red-500/10 p-3 text-xs">
+                  <div className="flex items-start gap-2 text-red-900 dark:text-red-200">
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-red-600 dark:text-red-400"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-semibold">
+                        Monthly budget conflict detected
+                      </p>
+                      <p className="mt-0.5">
+                        Both categories already have budgets in:{" "}
+                        <strong>
+                          {conflictMonths.length > 0
+                            ? conflictMonths.join(", ")
+                            : "the same month(s)"}
+                        </strong>
+                        . Choose how to resolve this conflict:
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label htmlFor="budget-conflict-strategy">
+                      Budget Conflict Resolution
+                    </Label>
+                    <Select
+                      value={conflictStrategy}
+                      onValueChange={(val) =>
+                        setConflictStrategy(val as ConflictResolution)
+                      }
+                      disabled={isPending}
+                    >
+                      <SelectTrigger id="budget-conflict-strategy">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="keep_target">
+                          Keep target category&apos;s existing budget limits
+                        </SelectItem>
+                        <SelectItem value="sum_limits">
+                          Combine (sum) both category budget limits
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -535,7 +636,11 @@ export function CategoriesView() {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setDeletingCat(null)}
+              onClick={() => {
+                setDeletingCat(null);
+                setConflictMonths(null);
+              }}
+              disabled={isPending}
             >
               Cancel
             </Button>
@@ -544,13 +649,18 @@ export function CategoriesView() {
               variant="destructive"
               onClick={handleConfirmDelete}
               disabled={
-                deletingLinkCounts.total > 0 &&
-                reassignmentCandidates.length === 0
+                isPending ||
+                (deletingLinkCounts.total > 0 &&
+                  reassignmentCandidates.length === 0)
               }
             >
-              {deletingLinkCounts.total > 0
-                ? "Reassign & Delete"
-                : "Delete Category"}
+              {isPending
+                ? "Processing..."
+                : conflictMonths !== null
+                  ? "Confirm Resolution & Delete"
+                  : deletingLinkCounts.total > 0
+                    ? "Reassign & Delete"
+                    : "Delete Category"}
             </Button>
           </DialogFooter>
         </DialogContent>

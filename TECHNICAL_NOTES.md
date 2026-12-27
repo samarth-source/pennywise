@@ -26,17 +26,15 @@
 
 ---
 
-## 3. Mock Finance Data & Shared Session State Architecture
+## 3. Finance Data, Live Server Actions & Transitional Mock State
 - **Pure Calculation Selectors (`lib/data/finance-selectors.ts`):**
-  - Single source of truth for all financial calculations (`deriveDashboardData`, `deriveTransactions`, `deriveCategoriesWithStats`, `deriveBudgetsWithProgress`, `deriveRecurringRules`, `deriveReportsData`).
-- **Repository Layer (`lib/data/finance-repository.ts`):**
-  - Exposes async, `userId`-scoped functions (`getDashboardData`, `getTransactions`, `getCategories`, `getBudgets`, `getRecurringRules`, `getReportsData`, `getUserPreferences`) backed by `MOCK_*` data in `lib/data/mock-finance-data.ts`.
-  - Keeping `userId` on all repository signatures allows swapping mock data for Supabase queries in Phase 3 without changing page contracts.
-- **Shared Client Session State (`components/providers/mock-finance-provider.tsx`):**
-  - Wraps `(app)` routes inside `app/(app)/layout.tsx`.
-  - Holds an in-memory `FinanceStateSnapshot` for the active browser session and delegates all derived views to `lib/data/finance-selectors.ts`.
-  - Any CRUD or reassignment change on `/transactions`, `/budgets`, `/categories`, `/recurring`, or `/settings` immediately reconciles `/dashboard` and `/reports`.
-  - **Persistence Limitation:** All finance mutations exist only in React state for the active browser tab session and reset on full page reload (or via the `"Reset sample data"` button).
+  - Single source of truth for all financial calculations (`deriveDashboardData`, `deriveTransactions`, `deriveCategoriesWithStats`, `deriveBudgetsWithProgress`, `deriveRecurringRules`, `deriveReportsData`), shared by both live Supabase queries and the remaining mock views.
+- **Live Supabase Repository & Server Actions (Categories, Transactions, Budgets):**
+  - `lib/data/supabase-finance-repository.ts` (`import "server-only"`) authenticates every read via `requireUser()` (or `verifyApiUser()`), enforces `.eq("user_id", user.id)` alongside RLS, and validates numeric columns with `assertSafePaise()`.
+  - `features/categories/actions.ts`, `features/transactions/actions.ts`, and `features/budgets/actions.ts` derive user identity exclusively on the server via `getOptionalUser()`, validate payloads with `lib/validation/finance.ts` (Zod), map DB/RPC errors through `lib/supabase/errors.ts`, and call `revalidatePath(...)` across affected routes.
+  - Category deletion blocks direct removal if linked records exist and invokes `reassign_and_delete_category` RPC with explicit `BUDGET_CONFLICT` detection (`reject` → `keep_target` / `sum_limits`).
+- **Remaining Session Mock Routes (`MockFinanceProvider`):**
+  - `Dashboard`, `Recurring`, `Reports`, and `Settings` preferences continue to read from `MockFinanceProvider` (`components/providers/mock-finance-provider.tsx`) until Milestones 3.4–3.5. During this transition, mutations on `/categories`, `/transactions`, and `/budgets` persist to Postgres immediately and are not reflected in the mock `/dashboard` until Milestone 3.4 cutover.
 
 ---
 
